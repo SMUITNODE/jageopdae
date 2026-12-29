@@ -39,10 +39,10 @@ try {
 
   const { works } = JSON.parse(await page('/api/works'));
   write('api/me.json', JSON.stringify({ user: null }));
-  write('api/works.json', JSON.stringify({ works }));
+  write('api/works.json', JSON.stringify({ works })); write('api/guest.json', await page('/api/guest'));
   for (const [p, api, ids] of [['w', 'works', works.map(w => w.id)], ['u', 'makers', works.map(w => w.maker.id)]]) for (const id of new Set(ids)) {
     write(`${p}/${id}.html`, rebase(await page(`/${p}/${id}`)));
-    write(`api/${api}/${id}.json`, await page(`/api/${api}/${id}`));
+    write(`api/${api}/${id}.json`, await page(`/api/${api}/${id}`)); if (p === 'u') write(`api/makers/${id}/guest.json`, await page(`/api/makers/${id}/guest`));
   }
 
   // 화면과 스크립트가 가리키는 파일이 모두 있는지 확인한다.

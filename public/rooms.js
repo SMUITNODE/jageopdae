@@ -8,7 +8,16 @@ const FRONT = 9, REAR = 8, PITCH = 4.2, NARROW = 6.4, SPACE = 1.6, END = 4, GAP 
 // 1등, 2등, 3등. 정하지 않은 자리는 undefined.
 export const hallOf = works => [1, 2, 3].map(rank => works.find(w => w.hall === rank));
 
-export function zones(works, mode) {
+// 개인전에서 무대에 올리는 대표 작품: 명예의 전당에 오른 것, 그다음 새로 올린 것. 여섯 점부터 세 자리를 채우고 그보다 적으면 가운데만 쓴다. 쓰지 않는 자리는 null.
+export const starsOf = works => { const best = [...works].sort((a, b) => (a.hall || 9) - (b.hall || 9) || b.created - a.created), n = works.length < 6 ? 1 : 3; return [0, 1, 2].map(i => i < n && best[i] || null); };
+
+export function zones(works, mode, names = {}) {
+  if (mode === 'solo') {
+    // 개인전: 대표 작품을 뺀 나머지를 종류별로 건다. 한 종류뿐이면 둘로 나눠 양쪽 벽을 채운다.
+    const best = starsOf(works), by = new Map(); for (const w of works) if (!best.includes(w)) by.set(w.kind, [...(by.get(w.kind) ?? []), w]);
+    const list = [...by].map(([kind, works]) => ({ name: names[kind] ?? kind, works })).sort((a, b) => b.works.length - a.works.length), one = list[0], half = Math.ceil(one?.works.length / 2);
+    return list.length === 1 && half < one.works.length ? [one.works.slice(0, half), one.works.slice(half)].map((works, i) => ({ name: `${one.name} ${i + 1}`, works })) : list;
+  }
   if (mode === 'dept') {
     const by = new Map();
     for (const w of works) by.set(w.maker.dept, [...(by.get(w.maker.dept) ?? []), w]);
@@ -68,7 +77,8 @@ export function layout(list, honor = [], shapeOf = () => []) {
     else { const { h, wd, edge } = frame(w); solid(x, z, 1, 0, zone.side, 0, [-wd / 2 - edge, wd / 2 + edge, 0, .3, HANG + h / 2 + edge], true); }
   }
   PODIUM.forEach(([x, high], i) => {
-    solid(x, stage.z, 1, STAGE, 0, 0, [-RANK.w / 2, RANK.w / 2, -RANK.d / 2, RANK.d / 2, high]); const w = honor[i];
+    const w = honor[i]; if (w === null) return; // 전시대를 두지 않는 자리
+    solid(x, stage.z, 1, STAGE, 0, 0, [-RANK.w / 2, RANK.w / 2, -RANK.d / 2, RANK.d / 2, high]);
     if (w) { const { k, z } = RANK.fit(w); for (const s of shapeOf(w)) solid(x, stage.z, k, STAGE + high, 0, z, s); }
   });
   const over = (x, z, s) => x > s.x0 - FOOT && x < s.x1 + FOOT && z > s.z0 - FOOT && z < s.z1 + FOOT;

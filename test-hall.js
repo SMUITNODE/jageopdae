@@ -1,4 +1,4 @@
-// 진짜 크롬을 화면 없이 띄워 전시장 조작을 확인한다: 시점, 걷기, 커서, 올라서기, 나가기. 실행: npm run test:hall
+// 진짜 크롬을 화면 없이 띄워 전시장 조작을 확인한다: 시점, 걷기, 커서, 올라서기, 나가기, 작품 카드, 개인전, 자동 관람, 소리, 방명록. 실행: npm run test:hall
 // 크롬을 못 찾으면 CHROME에 실행 파일 경로를 적는다.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -12,8 +12,8 @@ assert.ok(exe, '크롬을 찾지 못했습니다. CHROME에 실행 파일 경로
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jgd-hall-')), PORT = 4900 + Math.floor(Math.random() * 90), HOST = `http://localhost:${PORT}`, wait = ms => new Promise(r => setTimeout(r, ms));
 const { RESEND_API_KEY, ...clean } = process.env;
-const srv = spawn(process.execPath, ['server.js'], { cwd: import.meta.dirname, env: { ...clean, PORT, DATA_DIR: path.join(dir, 'data') }, stdio: 'ignore' });
-const chrome = spawn(exe, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${path.join(dir, 'chrome')}`, '--window-size=900,600', '--no-first-run', '--enable-unsafe-swiftshader', ...(process.env.CI ? ['--no-sandbox'] : []), ...process.argv.slice(2), 'about:blank'], { stdio: 'ignore' });
+const srv = spawn(process.execPath, ['server.js'], { cwd: import.meta.dirname, env: { ...clean, PORT, DATA_DIR: path.join(dir, 'data') }, stdio: ['ignore', 'pipe', 'ignore'] }); let log = ''; srv.stdout.on('data', d => { log += d; });
+const chrome = spawn(exe, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${path.join(dir, 'chrome')}`, '--window-size=900,600', '--no-first-run', '--mute-audio', '--enable-unsafe-swiftshader', ...(process.env.CI ? ['--no-sandbox'] : []), ...process.argv.slice(2), 'about:blank'], { stdio: 'ignore' });
 const until = async (f, why, ms = 30000) => { for (const end = Date.now() + ms; Date.now() < end; await wait(50)) { const v = await Promise.resolve().then(f).catch(() => null); if (v) return v; } throw new Error('시간 초과: ' + why); };
 
 try {
@@ -30,6 +30,11 @@ try {
   const spot = () => run('play.spot'), locked = () => run('!!document.pointerLockElement'), card = () => run("document.querySelector('.card3').hidden ? '' : document.querySelector('.info b').textContent");
   const calm = async () => { let a = await spot(); await until(async () => { await wait(250); const b = await spot(), same = !b.air && Math.hypot(a.x - b.x, a.z - b.z) + Math.abs(a.yaw - b.yaw) + Math.abs(a.lift - b.lift) < .002; a = b; return same; }, '멈추기'); return a; };
   const enter = async start => { await run(`(async () => { window.play?.destroy(); window.left = false; const box = document.querySelector('#hall'); box.hidden = false; window.play = await createHall(box, works, { start: ${JSON.stringify(start)}, onLeave: () => { window.left = true; } }); })()`); await calm(); };
+
+  // 방명록과 스티커를 써 보려고 미리 로그인해 둔다
+  const send = (p, method, body, cookie = '') => fetch(HOST + '/api/' + p, { method, headers: { cookie }, body: JSON.stringify(body) }); await send('code', 'POST', { email: 'kim@sunmoon.ac.kr' });
+  const code = await until(() => log.match(/→ {2}(\d{6})/)?.[1], '로그인 코드'), pass = (await send('login', 'POST', { email: 'kim@sunmoon.ac.kr', code })).headers.get('set-cookie').split(';')[0], [name, value] = pass.split('=');
+  await send('me', 'PUT', { name: '김선문', dept: '디자인학부' }, pass); await cmd('Network.setCookie', { url: HOST, name, value });
 
   await cmd('Runtime.enable'); await cmd('Page.enable'); await cmd('Page.navigate', { url: HOST }); await until(() => run("!!document.querySelector('.grid li')"), '첫 화면');
   // 화면 없는 크롬은 마우스를 붙잡지 못한다. 붙잡은 상태만 흉내 내고, 마우스와 키 입력은 진짜로 보낸다.
@@ -66,6 +71,49 @@ try {
   // Esc: 처음에는 커서만 나오고, 다음에 나간다
   assert.ok(await locked()); await run('document.exitPointerLock()'); await tap('Escape'); assert.equal(await run('left'), false, '커서를 꺼내는 Esc로는 나가지 않는다');
   await wait(1100); await tap('Escape'); assert.equal(await run('left'), true, '다음 Esc로 나간다');
+  // 작품 카드: 한 번 더 누르면 설명이 펼쳐지고, Esc는 카드부터 닫고, 걸으면 닫힌다
+  const on = sel => run(`!!document.querySelector(${JSON.stringify(sel)})`), text = sel => run(`document.querySelector(${JSON.stringify(sel)})?.textContent ?? ''`), push = sel => run(`document.querySelector(${JSON.stringify(sel)}).click()`), work = title => run(`works.find(w => w.title === ${JSON.stringify(title)}).id`), shown = (sel, why) => until(() => on(sel), why);
+  await enter({ id: await work('셔틀 언제 와') }); assert.equal(await on('.card3.open'), false); assert.match(await text('.info'), /다음 셔틀까지/);
+  await click(660, 260); await shown('.card3.open .full dl', '설명 펼치기'); assert.match(await text('.full'), /시간표에서 지금을.*기획, 디자인, 개발 모두 혼자.*HTML, CSS, SVG/s); assert.ok(await on('.pics img[src$="shuttle2.jpg"]')); assert.ok(!await on('.pics img[src$="shuttle.jpg"]'), '걸린 그림은 되풀이하지 않는다');
+  const covered = await run("document.querySelector('.card3').getBoundingClientRect().right"); assert.ok(covered < 450, '작품이 놓인 오른쪽은 가리지 않는다');
+  await push('.next'); assert.ok(await on('.card3.open')); assert.notEqual(await card(), '셔틀 언제 와', '펼친 채로 다음 작품에 간다'); await calm();
+  await wait(1100); await tap('Escape'); assert.equal(await on('.card3.open'), false); assert.ok(await card(), 'Esc는 설명만 접는다'); assert.equal(await run('left'), false); await wait(1100); await tap('Escape'); assert.equal(await run('left'), true);
+  await enter({ id: web }); await push('[data-do=open]'); await tap('KeyW'); assert.equal(await card(), '', '걸으면 카드가 닫힌다');
+
+  // 응원 스티커: 붙이고 떼면 수가 바뀐다
+  await enter({ id: web }); await push('[data-do=open]'); await shown('[data-cheer=star] i', '스티커'); const stars = async () => [await run("document.querySelector('[data-cheer=star]').ariaPressed"), +await text('[data-cheer=star] i')], [, had] = await stars();
+  await push('[data-cheer=star]'); await until(async () => (await stars())[0] === 'true', '스티커 붙이기'); assert.equal((await stars())[1], had + 1); await push('[data-cheer=star]'); await until(async () => (await stars())[0] === 'false', '스티커 떼기'); assert.equal((await stars())[1], had);
+
+  // 방명록: 쓰는 동안 걷지 않고, 쪽지를 남기고 두 번 눌러 지운다
+  await enter({ area: 0 }); await run("(() => { const s = document.querySelector('#hall select'); s.value = [...s.options].find(o => o.text === '방명록').value; s.onchange(); })()"); assert.equal(await card(), '방명록'); a = await calm();
+  await shown('.write textarea', '방명록 쓰기'); await run("document.querySelector('.write textarea').focus()"); await key('keyDown', 'KeyW'); await wait(300); await key('keyUp', 'KeyW'); b = await spot(); assert.deepEqual([b.x, b.z], [a.x, a.z], '글을 쓰는 동안 걷지 않는다');
+  await cmd('Input.insertText', { text: '<i>잘 봤습니다</i>' }); await push('.write .btn'); await until(async () => /<i>잘 봤습니다<\/i>/.test(await text('.notes li p')), '쪽지 남기기'); assert.match(await text('.many'), /8장/);
+  await push('.notes li button'); assert.equal(await text('.notes li button'), '정말 지우기'); await push('.notes li button'); await until(async () => /7장/.test(await text('.many')), '쪽지 지우기');
+
+  // 개인전: 한 학생의 작품만 걸리고, 전체 전시와 오간다
+  const plan = () => run('play.plan'), owners = async () => [...new Set(await run('play.plan.ring.map(id => works.find(w => w.id === id).maker.id)'))];
+  await enter({ host: 3 }); assert.equal((await plan()).ring.length, 5); assert.deepEqual(await owners(), [3]); assert.equal(await text('.modes [aria-pressed=true]'), '예시 학생 다 개인전');
+  await push('.modes [data-m=main]'); await until(async () => (await plan()).host === null, '전체 전시로'); assert.equal((await plan()).ring.length, 21); await calm();
+  await enter({ id: web }); await push('[data-do=open]'); await shown('[data-do=solo]', '개인전 단추'); await push('[data-do=solo]'); await until(async () => (await plan()).host === 1, '개인전으로'); assert.deepEqual(await owners(), [1]);
+  await enter({ host: 999 }); assert.equal((await plan()).host, null, '없는 학생이면 전체 전시를 연다');
+
+  // 자동 관람: 정한 차례대로 돌고, 설명을 펼치면 기다리고, 움직이면 멈춘다. 시계는 열 배 빠르게 돌린다
+  await run('window.slow = setInterval; window.setInterval = (f, ms) => slow(f, ms / 10); 0'); await enter({ host: 4 }); const titles = await run('play.plan.ring.map(id => works.find(w => w.id === id).title)'); await push('.tour'); const first2 = titles.indexOf(await card()), seen = [];
+  await until(async () => { const t = await card(); if (t !== seen.at(-1)) seen.push(t); return seen.length === 4; }, '자동 관람', 60000); assert.deepEqual(seen, [0, 1, 2, 3].map(i => titles[(first2 + i) % titles.length]));
+  await push('[data-do=open]'); await wait(2500); assert.equal(await card(), seen[3], '읽는 동안 기다린다'); await push('[data-do=fold]'); assert.ok((await plan()).tour); await tap('KeyS'); assert.equal((await plan()).tour, false, '움직이면 멈춘다'); await run('window.setInterval = slow; 0');
+
+  // 소리: 처음에는 끄고, 켜면 다음 영상에서도 이어지며, 그동안 배경음악은 비켜 준다
+  const ear = () => run('play.sound'); await click(450, 400); await enter({ id: await work('새벽 기차') }); await until(async () => (await ear()).level > .5, '배경음악 켜기'); await until(async () => (await ear()).film === false, '소리 없이 틀기'); await until(async () => await text('.snd') === '소리 켜기', '소리 단추');
+  await push('[data-do=sound]'); assert.equal((await ear()).film, true); assert.equal(await text('.snd'), '소리 끄기'); await until(async () => (await ear()).level < .01, '배경음악 줄이기'); await push('.next'); assert.equal(await card(), '파도 세 번'); await until(async () => (await ear()).film === true, '소리 이어 듣기');
+  await tap('KeyS'); await until(async () => (await ear()).level > .5, '배경음악 되돌리기'); await enter({ id: await work('비 오는 정류장') }); await until(async () => await text('.snd') === '소리 없는 영상', '소리 없는 영상');
+  await run(`(async () => { play.destroy(); window.play = await createHall(document.querySelector('#hall'), works, { start: { id: ${await work('새벽 기차')} }, onLeave() {} }); document.querySelector('[data-do=sound]').click(); })()`); await until(async () => (await ear()).film === true, '영상이 뜨기 전에 켜도 소리가 난다');
+  await run("works.find(w => w.title === '오차').embed = 'about:blank'"); await enter({ id: await work('오차') }); await until(async () => (await ear()).level > .5, '배경음악'); await push('[data-do=open]'); await until(async () => (await ear()).level < .01, '카드에 링크 영상이 있으면 배경음악을 줄인다'); await push('[data-do=fold]'); await until(async () => (await ear()).level > .5, '접으면 되돌린다');
+  await push('.music'); assert.equal((await ear()).music, false); assert.equal(await text('.music'), '음악 켜기'); await enter({ area: 0 }); await wait(600); assert.equal((await ear()).music, false, '끈 것을 기억한다'); await tap('KeyM'); await until(async () => (await ear()).music, 'M으로 켜기');
+
+  // 주소: 개인전과 작품 앞으로 바로 들어간다
+  const visit = async (hash, sel) => { await cmd('Page.navigate', { url: 'about:blank' }); await cmd('Page.navigate', { url: `${HOST}/${hash}` }); await shown(sel, hash); await until(() => text('.music'), hash); };
+  const third = await work('날씨 우표'); await visit('#hall/u3', '#hall .modes [data-m=solo]'); assert.equal(await text('.modes [aria-pressed=true]'), '예시 학생 다 개인전'); await push('.modes [data-m=main]'); await until(async () => await run('location.hash') === '#hall', '주소 바꾸기');
+  await visit(`#hall/w${third}`, '.card3:not([hidden])'); assert.equal(await card(), '날씨 우표');
   assert.deepEqual(errors, []); ws.close(); console.log('전시장 조작을 모두 통과했습니다.');
 } finally {
   const gone = [srv, chrome].map(p => p.exitCode !== null ? null : new Promise(r => p.once('exit', r))); srv.kill(); chrome.kill(); await Promise.all(gone);

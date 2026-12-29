@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { DatabaseSync } from 'node:sqlite';
+import { CHEERS, NOTE_MAX, NOTES } from './public/cheer.js';
 
 const ROOT = import.meta.dirname;
 const env = process.env;
@@ -34,6 +35,10 @@ db.exec(`
     id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL, title TEXT NOT NULL,
     summary TEXT NOT NULL, body TEXT NOT NULL, link TEXT NOT NULL, embed TEXT NOT NULL, tools TEXT NOT NULL, credits TEXT NOT NULL,
     cover TEXT NOT NULL, ratio REAL NOT NULL, tone TEXT NOT NULL, media TEXT NOT NULL, sample INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS cheers (work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL, PRIMARY KEY (work_id, user_id));
+  CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, host_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    text TEXT NOT NULL, color INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
 `);
 const get = (sql, ...a) => db.prepare(sql).get(...a);
 const all = (sql, ...a) => db.prepare(sql).all(...a);
@@ -47,19 +52,26 @@ class Fail extends Error { constructor(status, message) { super(message); this.s
 
 // --- 예시 작품 -------------------------------------------------------------
 
+// 예시를 더할 때마다 SEED를 올린다. 먼저 켜 둔 서버에는 새로 더한 예시만 넣고, 예시를 지운 서버에는 다시 넣지 않는다.
+const SEED = 2, FIRST = 10; // FIRST는 1번 때 넣은 작품 수
 function seed() {
-  if (get('PRAGMA user_version').user_version) return;
-  const { makers, works } = JSON.parse(fs.readFileSync(path.join(ROOT, 'samples/samples.json'), 'utf8'));
-  const ids = makers.map((m, i) => run('INSERT INTO users (email,name,dept,bio,sample,created) VALUES (?,?,?,?,1,?)',
-    `sample${i}@invalid`, m.name, m.dept, m.bio, Date.now()).lastInsertRowid);
-  works.forEach((w, i) => {
-    for (const name of new Set([w.cover, ...w.media])) {
-      fs.copyFileSync(path.join(ROOT, 'samples', name), path.join(FILES, name));
-      run('INSERT OR IGNORE INTO files VALUES (?,?,?,?,?)', name, ids[w.maker], typeOf(name), fs.statSync(path.join(FILES, name)).size, Date.now());
-    }
-    insertWork(ids[w.maker], { link: '', embed: '', ...w, media: JSON.stringify(w.media) }, 1, Date.now() - i * 3600e3);
-  });
-  db.exec('PRAGMA user_version = 1');
+  const had = get('PRAGMA user_version').user_version; if (had >= SEED) return;
+  const { makers, works, cheers, notes } = JSON.parse(fs.readFileSync(path.join(ROOT, 'samples/samples.json'), 'utf8')), now = Date.now();
+  if (!had) makers.forEach((m, i) => run('INSERT INTO users (email,name,dept,bio,sample,created) VALUES (?,?,?,?,1,?)', `sample${i}@invalid`, m.name, m.dept, m.bio, now));
+  const ids = makers.map((_, i) => get('SELECT id FROM users WHERE email = ?', `sample${i}@invalid`)?.id);
+  if (ids.every(Boolean)) {
+    const made = works.map((w, i) => {
+      if (had && i < FIRST) return get('SELECT id FROM works WHERE user_id = ? AND title = ?', ids[w.maker], w.title)?.id;
+      for (const name of new Set([w.cover, ...w.media])) {
+        fs.copyFileSync(path.join(ROOT, 'samples', name), path.join(FILES, name));
+        run('INSERT OR IGNORE INTO files VALUES (?,?,?,?,?)', name, ids[w.maker], typeOf(name), fs.statSync(path.join(FILES, name)).size, now);
+      }
+      return insertWork(ids[w.maker], { link: '', embed: '', ...w, media: JSON.stringify(w.media) }, 1, now - i * 3600e3);
+    });
+    for (const [w, m, kind] of cheers) if (made[w]) run('INSERT OR IGNORE INTO cheers VALUES (?,?,?)', made[w], ids[m], kind);
+    notes.forEach(([m, host, words, color], i) => run('INSERT INTO notes (user_id,host_id,text,color,created) VALUES (?,?,?,?,?)', ids[m], host === null ? null : ids[host], words, color, now - i * 7200e3));
+  }
+  db.exec(`PRAGMA user_version = ${SEED}`);
 }
 
 function removeSamples() {
@@ -135,6 +147,25 @@ const view = w => ({
   media: JSON.parse(w.media), sample: !!w.sample, created: w.created, hall: w.hall, maker: { id: w.user_id, name: w.name, dept: w.dept },
 });
 const LIST = 'SELECT w.*, u.name, u.dept FROM works w JOIN users u ON u.id = w.user_id';
+// 작품마다 붙은 응원 스티커 수를 더한 목록
+const views = rows => {
+  const cheers = {}; for (const c of all('SELECT work_id, kind, COUNT(*) AS n FROM cheers GROUP BY work_id, kind')) (cheers[c.work_id] ??= {})[c.kind] = c.n;
+  return rows.map(w => ({ ...view(w), cheers: cheers[w.id] ?? {} }));
+};
+// 방명록. host는 개인전을 연 학생이고, 전체 전시장 방명록이면 null이다. 쓴 사람, 개인전을 연 학생, 관리자가 지울 수 있다.
+const canErase = (n, u) => !!u && (n.user_id === u.id || n.host_id === u.id || ADMINS.includes(u.email));
+const guest = (host, u) => ({
+  total: get('SELECT COUNT(*) AS n FROM notes WHERE host_id IS ?', host).n,
+  notes: all('SELECT n.*, u.name, u.dept FROM notes n JOIN users u ON u.id = n.user_id WHERE n.host_id IS ? ORDER BY n.created DESC, n.id DESC LIMIT 60', host)
+    .map(n => ({ id: n.id, text: n.text, color: n.color, created: n.created, maker: { id: n.user_id, name: n.name, dept: n.dept }, canDelete: canErase(n, u) })),
+});
+async function sign(req, host) {
+  const u = named(req), b = await readJson(req), words = text(b.text, NOTE_MAX, '글을', true).replace(/\s+/g, ' ');
+  limit('note' + u.id, 10, 600e3);
+  run('INSERT INTO notes (user_id,host_id,text,color,created) VALUES (?,?,?,?,?)', u.id, host, words, NOTES[b.color] ? b.color : 0, Date.now());
+  return guest(host, u);
+}
+const hostOf = id => get("SELECT id FROM users WHERE id = ? AND name <> ''", id)?.id ?? (() => { throw new Fail(404, '학생을 찾지 못했습니다.'); })();
 const me = u => u && { id: u.id, email: u.email, name: u.name, dept: u.dept, bio: u.bio, link: u.link };
 
 // --- 로그인 ----------------------------------------------------------------
@@ -145,6 +176,7 @@ function userOf(req) {
   return token ? get('SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = ? AND s.expires > ?', sha(token), Date.now()) : undefined;
 }
 const need = req => userOf(req) ?? (() => { throw new Fail(401, '로그인이 필요합니다.'); })();
+const named = req => { const u = need(req); if (!u.name || !u.dept) throw new Fail(400, '이름과 학과를 먼저 적어 주세요.'); return u; };
 
 // ponytail: 메모리에만 두는 횟수 제한. 서버를 여러 대로 늘리면 DB로 옮긴다.
 const hits = new Map();
@@ -191,19 +223,19 @@ const routes = {
   'GET /api/me': req => ({ user: me(userOf(req)) ?? null, domain: DOMAIN }),
 
   // ponytail: 목록을 한 번에 보낸다. 작품이 수천 개가 되면 페이지로 나눈다.
-  'GET /api/works': () => ({ works: all(`${LIST} ORDER BY w.created DESC`).map(view) }),
+  'GET /api/works': () => ({ works: views(all(`${LIST} ORDER BY w.created DESC`)) }),
 
   'GET /api/works/:id': (req, id) => {
     const w = get(`${LIST} WHERE w.id = ?`, id);
     if (!w) throw new Fail(404, '작품을 찾지 못했습니다.');
     const u = userOf(req);
-    return { work: { ...view(w), body: w.body, tools: w.tools, credits: w.credits }, mine: u?.id === w.user_id, canDelete: !!u && (u.id === w.user_id || ADMINS.includes(u.email)), canHonor: !!u && ADMINS.includes(u.email) };
+    return { work: { ...views([w])[0], body: w.body, tools: w.tools, credits: w.credits }, cheer: u ? get('SELECT kind FROM cheers WHERE work_id = ? AND user_id = ?', id, u.id)?.kind ?? '' : '', mine: u?.id === w.user_id, canDelete: !!u && (u.id === w.user_id || ADMINS.includes(u.email)), canHonor: !!u && ADMINS.includes(u.email) };
   },
 
   'GET /api/makers/:id': (req, id) => {
     const m = get('SELECT id,name,dept,bio,link,sample FROM users WHERE id = ?', id);
     if (!m?.name) throw new Fail(404, '학생을 찾지 못했습니다.');
-    return { maker: { ...m, sample: !!m.sample }, works: all(`${LIST} WHERE w.user_id = ? ORDER BY w.created DESC`, id).map(view), mine: userOf(req)?.id === m.id };
+    return { maker: { ...m, sample: !!m.sample }, works: views(all(`${LIST} WHERE w.user_id = ? ORDER BY w.created DESC`, id)), mine: userOf(req)?.id === m.id };
   },
 
   'POST /api/code': async req => {
@@ -274,8 +306,7 @@ const routes = {
   },
 
   'POST /api/works': async req => {
-    const u = need(req);
-    if (!u.name || !u.dept) throw new Fail(400, '이름과 학과를 먼저 적어 주세요.');
+    const u = named(req);
     return { id: insertWork(u.id, readWork(await readJson(req), u.id)) };
   },
 
@@ -296,6 +327,29 @@ const routes = {
     if (rank) run('UPDATE works SET hall = 0 WHERE hall = ?', rank);
     run('UPDATE works SET hall = ? WHERE id = ?', rank, id);
     return { rank };
+  },
+
+  // 응원 스티커는 한 사람이 한 작품에 하나. 다른 것을 고르면 바뀌고, 빈 값을 보내면 뗀다.
+  'PUT /api/works/:id/cheer': async (req, id) => {
+    const u = named(req), { kind } = await readJson(req), w = get('SELECT user_id FROM works WHERE id = ?', id);
+    if (!w) throw new Fail(404, '작품을 찾지 못했습니다.');
+    if (kind && !Object.hasOwn(CHEERS, kind)) throw new Fail(400, '스티커를 골라 주세요.');
+    if (w.user_id === u.id) throw new Fail(403, '내 작품에는 스티커를 붙일 수 없습니다.');
+    limit('cheer' + u.id, 60, 600e3);
+    if (kind) run('INSERT OR REPLACE INTO cheers VALUES (?,?,?)', id, u.id, kind); else run('DELETE FROM cheers WHERE work_id = ? AND user_id = ?', id, u.id);
+    return { cheer: kind || '', cheers: Object.fromEntries(all('SELECT kind, COUNT(*) AS n FROM cheers WHERE work_id = ? GROUP BY kind', id).map(c => [c.kind, c.n])) };
+  },
+
+  'GET /api/guest': req => guest(null, userOf(req)),
+  'POST /api/guest': req => sign(req, null),
+  'GET /api/makers/:id/guest': (req, id) => guest(hostOf(id), userOf(req)),
+  'POST /api/makers/:id/guest': (req, id) => sign(req, hostOf(id)),
+  'DELETE /api/guest/:id': (req, id) => {
+    const u = need(req), n = get('SELECT * FROM notes WHERE id = ?', id);
+    if (!n) throw new Fail(404, '글을 찾지 못했습니다.');
+    if (!canErase(n, u)) throw new Fail(403, '내가 쓴 글만 지울 수 있습니다.');
+    run('DELETE FROM notes WHERE id = ?', id);
+    return {};
   },
 
   'DELETE /api/works/:id': (req, id) => {

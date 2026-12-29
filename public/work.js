@@ -1,6 +1,5 @@
-import { $, api, card, esc, file, inkOn, isVideo, KINDS } from '/app.js';
+import { $, api, card, esc, file, inkOn, isVideo, KINDS, linkName, para } from '/app.js';
 const id = location.pathname.split('/').pop(), main = $('#main');
-const para = s => esc(s).split(/\n{2,}/).map(p => `<p>${p.replace(/\n/g, '<br>')}</p>`).join('');
 try {
   const { work: w, mine, canDelete, canHonor } = await api('works/' + id);
   const { works } = await api('works'), others = works.filter(o => o.id !== w.id);
@@ -13,13 +12,13 @@ try {
       <button type="button" class="turn" aria-pressed="false">3D로 돌려 보기</button>
     </div>
     <div class="wrap story">
-      <div class="lead"><h1>${esc(w.title)}</h1><p>${esc(w.summary)}</p>${w.link ? `<a class="btn" href="${esc(w.link)}" target="_blank" rel="noopener nofollow ugc">${{ web: '사이트 열기', app: '앱 열기' }[w.kind] ?? '작품 링크 열기'}</a>` : ''}</div>
+      <div class="lead"><h1>${esc(w.title)}</h1><p>${esc(w.summary)}</p>${w.link ? `<a class="btn" href="${esc(w.link)}" target="_blank" rel="noopener nofollow ugc">${linkName(w)}</a>` : ''}</div>
       <div class="body">${para(w.body)}
         <dl><div><dt>만든 사람</dt><dd><a href="/u/${w.maker.id}">${esc(w.maker.name)}</a>, ${esc(w.maker.dept)}</dd></div>
         ${w.credits ? `<div><dt>맡은 일</dt><dd>${esc(w.credits).replace(/\n/g, '<br>')}</dd></div>` : ''}${w.tools ? `<div><dt>사용한 도구</dt><dd>${esc(w.tools)}</dd></div>` : ''}
         <div><dt>종류</dt><dd>${KINDS[w.kind]}</dd></div><div><dt>올린 날</dt><dd>${new Date(w.created).toLocaleDateString('ko-KR', { dateStyle: 'long' })}</dd></div></dl>
         ${w.sample ? '<p class="hint">사이트를 보여 주려고 만든 예시 작품입니다.</p>' : ''}
-        <div class="acts"><button type="button" class="text" id="copy">주소 복사하기</button>${mine ? `<a class="text" href="/post?id=${w.id}">작품 고치기</a>` : ''}${canHonor ? `<label class="rank">명예의 전당 <select id="honor">${['올리지 않음', '1등', '2등', '3등'].map((n, i) => `<option value="${i}"${i === w.hall ? ' selected' : ''}>${n}</option>`).join('')}</select></label>` : ''}${canDelete ? '<button type="button" class="text red" id="del">작품 지우기</button>' : ''}</div><p class="note" role="status"></p>
+        <div class="acts"><a class="text" href="/#hall/w${w.id}">전시장에서 보기</a><button type="button" class="text" id="copy">주소 복사하기</button>${mine ? `<a class="text" href="/post?id=${w.id}">작품 고치기</a>` : ''}${canHonor ? `<label class="rank">명예의 전당 <select id="honor">${['올리지 않음', '1등', '2등', '3등'].map((n, i) => `<option value="${i}"${i === w.hall ? ' selected' : ''}>${n}</option>`).join('')}</select></label>` : ''}${canDelete ? '<button type="button" class="text red" id="del">작품 지우기</button>' : ''}</div><p class="note" role="status"></p>
       </div>
     </div>
     ${media.length > 1 ? `<div class="rest wrap">${media.slice(1).join('')}</div>` : ''}
