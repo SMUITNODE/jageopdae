@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { hallOf, layout, MAX, zones, pacer } from './public/rooms.js';
+import { hallOf, layout, MAX, zones, pacer, starsOf } from './public/rooms.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jgd-')); process.env.DATA_DIR = dir;
 const { db, embedUrl, sniff } = await import('./server.js');
@@ -45,6 +45,15 @@ for (const [n, mode, depts] of [[0, 'main'], [1, 'main'], [10, 'main'], [60, 'ma
   for (const [x, z] of [[0, hall.stage.z], [5, -hall.length / 2], [40, 5], [-60, -200], [0, -hall.length - 1]]) walk(start, hall.settle(x, z), '막힌 곳');
   assert.ok(!hall.free(1, hall.stage.z), '바닥을 눌러서는 무대 위로 가지 않는다'); assert.ok(!hall.free(4, -hall.length / 2), '물 위로는 걸을 수 없다'); assert.ok(hall.clear([0, -5], [0, 3 - hall.length]), '정원을 가로질러 명예의 전당이 보인다');
 }
+
+// 개인전: 한 학생의 작품이 하나도 빠지지 않고 무대와 벽에 나뉘어 걸린다. 쓰지 않는 전시대는 부딪히지도 않는다
+for (const [n, stage, walls] of [[1, 1, []], [2, 1, [1]], [3, 1, [1, 1]], [5, 1, [1, 1, 1, 1]], [6, 3, [1, 1, 1]], [30, 3, [7, 7, 7, 6]]]) {
+  const own = fake(n).map(w => ({ ...w, hall: 0 })), best = starsOf(own), list = zones(own, 'solo', { web: '웹' }), hall = layout(list, best);
+  assert.equal(best.filter(Boolean).length, stage); assert.deepEqual(list.map(z => z.works.length), walls, `${n}점`);
+  assert.equal(new Set([...best.filter(Boolean), ...hall.zones.flatMap(z => z.bays.flatMap(b => b.seats.map(s => s.w)))]).size, n, '빠진 작품이 없다');
+  assert.equal(hall.ground(2.6, hall.stage.z, 2) > .2, stage === 3, '비운 자리에는 전시대가 없다');
+}
+{ const same = fake(12).map(w => ({ ...w, kind: 'web' })), list = zones(same, 'solo', { web: '웹' }); assert.deepEqual(list.map(z => [z.name, z.works.length]), [['웹 1', 5], ['웹 2', 4]], '한 종류뿐이면 양쪽 벽에 나눠 건다'); assert.deepEqual(starsOf(same).map(w => w.id), [7, 5, 0], '명예의 전당에 오른 작품이 먼저다'); }
 
 // 뛰어서 올라서기: 의자, 전시대, 전시품 위에 차례로 서고, 걸어서는 부딪힌다. 1.4m는 hall.js의 점프 높이
 {
@@ -90,7 +99,8 @@ try {
   const jpg = fs.readFileSync('samples/chair.jpg');
 
   // 구경은 로그인 없이
-  const list = await call('GET', '/api/works'); assert.equal(list.body.works.length, 10);
+  const list = await call('GET', '/api/works'); assert.equal(list.body.works.length, 21);
+  for (const w of list.body.works) for (const f of [w.cover, ...w.media]) assert.ok(fs.existsSync(path.join(dir, 'files', f)), f);
   assert.ok(!JSON.stringify(list.body).includes('@'), '메일 주소는 공개하지 않는다');
   for (const p of ['/', '/w/1', '/u/1', '/post', '/login', '/files/chair.jpg']) assert.equal((await fetch(base + p)).status, 200, p);
   assert.match(await (await fetch(base + '/w/1')).text(), /og:image/);
@@ -134,6 +144,25 @@ try {
   assert.equal((await call('PUT', '/api/works/999/hall', { rank: 1 }, admin)).status, 404);
   assert.equal((await call('DELETE', `/api/works/${id}`, null, admin)).status, 200, '관리자는 지울 수 있다');
   assert.ok(!fs.existsSync(path.join(dir, 'files', cover)), '작품을 지우면 파일도 지운다');
+
+  // 응원 스티커: 한 사람이 한 작품에 하나, 내 작품에는 붙일 수 없다
+  const mine = (await call('POST', '/api/works', { ...work, cover: 'chair.jpg', media: ['chair.jpg'] }, a)); assert.equal(mine.status, 400, '예시 작품의 파일도 가져다 쓸 수 없다');
+  const cover2 = (await call('POST', '/api/upload', jpg, a)).body.name, own = (await call('POST', '/api/works', { ...work, cover: cover2, media: [cover2] }, a)).body.id, cheer = (kind, who, at = own) => call('PUT', `/api/works/${at}/cheer`, { kind }, who);
+  assert.equal((await cheer('star')).status, 401); assert.equal((await cheer('star', a)).status, 403); assert.equal((await cheer('constructor', b)).status, 400); assert.equal((await cheer('star', b, 999)).status, 404); assert.equal((await cheer('star', admin)).status, 400, '이름이 있어야 한다');
+  assert.deepEqual((await cheer('star', b)).body, { cheer: 'star', cheers: { star: 1 } }); assert.deepEqual((await cheer('heart', b)).body, { cheer: 'heart', cheers: { heart: 1 } }, '다른 것을 고르면 바뀐다');
+  assert.equal((await call('GET', `/api/works/${own}`, null, b)).body.cheer, 'heart'); assert.equal((await call('GET', `/api/works/${own}`)).body.cheer, '');
+  assert.deepEqual((await call('GET', '/api/works')).body.works.find(w => w.id === own).cheers, { heart: 1 }); assert.deepEqual((await cheer('', b)).body, { cheer: '', cheers: {} }, '한 번 더 누르면 뗀다');
+
+  // 방명록: 전체 전시와 개인전이 따로다. 쓴 사람, 개인전을 연 학생, 관리자만 지운다
+  const ida = (await call('GET', '/api/me', null, a)).body.user.id, room = `/api/makers/${ida}/guest`, before = (await call('GET', '/api/guest')).body; assert.equal(before.total, 7); assert.ok(before.notes.every(n => !n.canDelete)); assert.ok(!JSON.stringify(before).includes('@'));
+  assert.equal((await call('POST', '/api/guest', { text: '안녕' })).status, 401); assert.equal((await call('POST', '/api/guest', { text: '안녕' }, admin)).status, 400);
+  for (const text of ['', '  \n ', 'ㄱ'.repeat(81)]) assert.equal((await call('POST', '/api/guest', { text }, b)).status, 400); assert.equal((await call('GET', '/api/makers/999/guest')).status, 404);
+  const said = (await call('POST', '/api/guest', { text: '<b>잘</b>\n\n봤습니다', color: 99 }, b)).body; assert.equal(said.total, 8); assert.deepEqual([said.notes[0].text, said.notes[0].color, said.notes[0].canDelete], ['<b>잘</b> 봤습니다', 0, true]);
+  const solo = (await call('POST', room, { text: '개인전 축하해요', color: 2 }, b)).body; assert.deepEqual([solo.total, solo.notes[0].color], [1, 2]); assert.equal((await call('GET', '/api/guest')).body.total, 8, '개인전 글은 전체 방명록에 섞이지 않는다');
+  assert.equal((await call('DELETE', `/api/guest/${said.notes[0].id}`)).status, 401); assert.equal((await call('DELETE', `/api/guest/${said.notes[0].id}`, null, a)).status, 403, '남의 글은 지울 수 없다'); assert.equal((await call('DELETE', `/api/guest/${solo.notes[0].id}`, null, a)).status, 200, '내 개인전에 달린 글은 지운다');
+  assert.equal((await call('DELETE', `/api/guest/${said.notes[0].id}`, null, admin)).status, 200); assert.equal((await call('DELETE', `/api/guest/${said.notes[0].id}`, null, b)).status, 404);
+  for (let i = 0; i < 8; i++) assert.equal((await call('POST', '/api/guest', { text: '또 왔어요' }, b)).status, 200); assert.equal((await call('POST', '/api/guest', { text: '또 왔어요' }, b)).status, 429, '한꺼번에 많이 쓸 수 없다');
+  await cheer('bulb', b); assert.equal((await call('DELETE', `/api/works/${own}`, null, a)).status, 200, '스티커가 붙은 작품도 지울 수 있다');
 
   await call('POST', '/api/logout', null, a); assert.equal((await call('GET', '/api/me', null, a)).body.user, null);
   console.log('모두 통과했습니다.');

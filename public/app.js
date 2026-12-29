@@ -27,8 +27,13 @@ export async function api(path, method = 'GET', body) {
 
 export const session = api('me').catch(() => ({ user: null }));
 
+export const para = s => esc(s).split(/\n{2,}/).map(p => `<p>${p.replace(/\n/g, '<br>')}</p>`).join('');
+export const linkName = w => ({ web: '사이트 열기', app: '앱 열기' })[w.kind] ?? '작품 링크 열기';
 export const by = w => `${esc(w.maker.name)}, ${esc(w.maker.dept)}`;
 export const card = w => `<li class="card" style="--r:${w.ratio};--tone:${esc(w.tone)}"><a href="/w/${w.id}"><span class="pic"><img src="${file(w.cover)}" alt="" loading="lazy" width="${Math.round(w.ratio * 600)}" height="600"></span><b>${esc(w.title)}</b><span>${by(w)}</span></a></li>`;
+
+// 전시장의 정해진 자리로 가는 주소를 누르면 전에 보던 자리는 잊는다.
+document.addEventListener('click', e => { if (e.target.closest?.('a[href*="#hall/"]')) delete sessionStorage.hall; });
 
 const head = $('#head');
 if (head) {
