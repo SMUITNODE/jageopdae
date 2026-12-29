@@ -102,16 +102,14 @@ try {
   await until(async () => { const t = await card(); if (t !== seen.at(-1)) seen.push(t); return seen.length === 4; }, '자동 관람', 60000); assert.deepEqual(seen, [0, 1, 2, 3].map(i => titles[(first2 + i) % titles.length]));
   await push('[data-do=open]'); await wait(2500); assert.equal(await card(), seen[3], '읽는 동안 기다린다'); await push('[data-do=fold]'); assert.ok((await plan()).tour); await tap('KeyS'); assert.equal((await plan()).tour, false, '움직이면 멈춘다'); await run('window.setInterval = slow; 0');
 
-  // 소리: 처음에는 끄고, 켜면 다음 영상에서도 이어지며, 그동안 배경음악은 비켜 준다
-  const ear = () => run('play.sound'); await click(450, 400); await enter({ id: await work('새벽 기차') }); await until(async () => (await ear()).level > .5, '배경음악 켜기'); await until(async () => (await ear()).film === false, '소리 없이 틀기'); await until(async () => await text('.snd') === '소리 켜기', '소리 단추');
-  await push('[data-do=sound]'); assert.equal((await ear()).film, true); assert.equal(await text('.snd'), '소리 끄기'); await until(async () => (await ear()).level < .01, '배경음악 줄이기'); await push('.next'); assert.equal(await card(), '파도 세 번'); await until(async () => (await ear()).film === true, '소리 이어 듣기');
-  await tap('KeyS'); await until(async () => (await ear()).level > .5, '배경음악 되돌리기'); await enter({ id: await work('비 오는 정류장') }); await until(async () => await text('.snd') === '소리 없는 영상', '소리 없는 영상');
-  await run(`(async () => { play.destroy(); window.play = await createHall(document.querySelector('#hall'), works, { start: { id: ${await work('새벽 기차')} }, onLeave() {} }); document.querySelector('[data-do=sound]').click(); })()`); await until(async () => (await ear()).film === true, '영상이 뜨기 전에 켜도 소리가 난다');
-  await run("works.find(w => w.title === '오차').embed = 'about:blank'"); await enter({ id: await work('오차') }); await until(async () => (await ear()).level > .5, '배경음악'); await push('[data-do=open]'); await until(async () => (await ear()).level < .01, '카드에 링크 영상이 있으면 배경음악을 줄인다'); await push('[data-do=fold]'); await until(async () => (await ear()).level > .5, '접으면 되돌린다');
-  await push('.music'); assert.equal((await ear()).music, false); assert.equal(await text('.music'), '음악 켜기'); await enter({ area: 0 }); await wait(600); assert.equal((await ear()).music, false, '끈 것을 기억한다'); await tap('KeyM'); await until(async () => (await ear()).music, 'M으로 켜기');
+  // 소리: 처음에는 끄고, 켜면 다음 영상에서도 이어진다
+  const film = v => async () => await run('play.sound') === v; await click(450, 400); await enter({ id: await work('새벽 기차') }); await until(film(false), '소리 없이 틀기'); await until(async () => await text('.snd') === '소리 켜기', '소리 단추');
+  await push('[data-do=sound]'); assert.ok(await film(true)()); assert.equal(await text('.snd'), '소리 끄기'); await push('.next'); assert.equal(await card(), '파도 세 번'); await until(film(true), '소리 이어 듣기');
+  await enter({ id: await work('비 오는 정류장') }); await until(async () => await text('.snd') === '소리 없는 영상', '소리 없는 영상');
+  await run(`(async () => { play.destroy(); window.play = await createHall(document.querySelector('#hall'), works, { start: { id: ${await work('새벽 기차')} }, onLeave() {} }); document.querySelector('[data-do=sound]').click(); })()`); await until(film(true), '영상이 뜨기 전에 켜도 소리가 난다');
 
   // 주소: 개인전과 작품 앞으로 바로 들어간다
-  const visit = async (hash, sel) => { await cmd('Page.navigate', { url: 'about:blank' }); await cmd('Page.navigate', { url: `${HOST}/${hash}` }); await shown(sel, hash); await until(() => text('.music'), hash); };
+  const visit = async (hash, sel) => { await cmd('Page.navigate', { url: 'about:blank' }); await cmd('Page.navigate', { url: `${HOST}/${hash}` }); await shown(sel, hash); await until(() => run("!!document.querySelector('#hall select')?.options.length"), hash); };
   const third = await work('날씨 우표'); await visit('#hall/u3', '#hall .modes [data-m=solo]'); assert.equal(await text('.modes [aria-pressed=true]'), '예시 학생 다 개인전'); await push('.modes [data-m=main]'); await until(async () => await run('location.hash') === '#hall', '주소 바꾸기');
   await visit(`#hall/w${third}`, '.card3:not([hidden])'); assert.equal(await card(), '날씨 우표');
   assert.deepEqual(errors, []); ws.close(); console.log('전시장 조작을 모두 통과했습니다.');

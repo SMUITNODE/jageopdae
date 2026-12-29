@@ -1,4 +1,4 @@
-// 걸어 다니는 전시관. 안내실에서 시작해 정원 둘레의 전시실을 돌고, 정원 건너 명예의 전당에 닿는다. 배치와 길은 rooms.js, 건물은 building.js, 작품 카드와 방명록은 card.js, 배경음악은 music.js가 맡는다.
+// 걸어 다니는 전시관. 안내실에서 시작해 정원 둘레의 전시실을 돌고, 정원 건너 명예의 전당에 닿는다. 배치와 길은 rooms.js, 건물은 building.js, 작품 카드와 방명록은 card.js가 맡는다.
 import * as T from '/vendor/three.js';
 import { BUILD, face, glow, loadImage, M, plinth, put, shapeOf, show, slab, std, still } from '/stage.js';
 import { arch, fame, garden, glazing, RISE, sky, SPRING, vault } from '/building.js';
@@ -6,7 +6,6 @@ import { block, F, fuse, PLAIN, surface } from '/finish.js';
 import { BAY, DOOR, frame, GUIDE, HALF, hallOf, HANG, layout, LOW, pacer, PATH, PODIUM, RANK, SEAT, STAGE, STAND, starsOf, YARD, zones } from '/rooms.js';
 import { $, api, esc, file, filmSrc, KINDS } from '/app.js';
 import { createCard } from '/card.js';
-import { createMusic } from '/music.js';
 import { noteBoard, stickers } from '/paper.js';
 
 const EYE = 1.62, JUMP = 6, FALL = 12.8; // 눈높이(m), 뛰어오르는 속도(m/s), 떨어지는 가속도. 1.4m까지 뛴다
@@ -88,13 +87,12 @@ async function picture(src, max) {
   return c;
 }
 
-const NOTE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9 4.2 20 2v13.6a3.6 3 0 1 1-2-2.7V6.8L11 8.2v10a3.6 3 0 1 1-2-2.7z"/><path class="cut" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M3 3l18 18"/></svg>';
 
 /** start: { host: 개인전을 여는 학생 번호, id: 앞에 설 작품, mode, area }. onHost(학생 번호)는 안에서 개인전을 오갈 때 부른다. */
 export async function createHall(root, works, { start, onLeave, onHost }) {
   root.innerHTML = `<canvas tabindex="0" aria-label="3D 전시관. 마우스로 둘러보고, W A S D나 방향키로 걷고, Shift로 달리고, Space로 뛰고, 엔터 키로 가까운 작품을 봅니다."></canvas>
     <div class="top"><div class="modes" role="group" aria-label="방 나누는 방법"></div>
-      <label><span class="hide">방 고르기</span><select></select></label><button type="button" class="tour" aria-pressed="false">자동 관람</button><button type="button" class="music">${NOTE}<span></span></button><button type="button" class="leave">나가기</button></div>
+      <label><span class="hide">방 고르기</span><select></select></label><button type="button" class="tour" aria-pressed="false">자동 관람</button><button type="button" class="leave">나가기</button></div>
     <div class="card3" hidden><div class="info" aria-live="polite"></div><div class="walk"><button type="button" class="prev">이전</button><button type="button" class="next">다음</button><span class="step"></span></div></div>
     <p class="hint3"></p><div class="sight" aria-hidden="true"></div><div class="veil" aria-hidden="true"></div>`;
   const canvas = $('canvas', root), box3 = $('.card3', root), select = $('select', root), veil = $('.veil', root), hint = $('.hint3', root), tourKey = $('.tour', root);
@@ -236,7 +234,7 @@ export async function createHall(root, works, { start, onLeave, onHost }) {
   }
 
   // --- 영상은 앞에 섰을 때만 튼다. 처음에는 소리를 끄고, 한 번 켜면 다음 영상에서도 이어진다 ---
-  let sound = false, music = null;
+  let sound = false;
   const mute = el => el.mozHasAudio === false || el.audioTracks?.length === 0 || el.webkitAudioDecodedByteCount === 0; // 소리가 담기지 않은 영상
   function play(s, asked) {
     const src = s.w && filmSrc(s.w); if (!src || still.matches && !asked || s.video || !s.screen) return hear();
@@ -245,10 +243,9 @@ export async function createHall(root, works, { start, onLeave, onHost }) {
     el.addEventListener('timeupdate', () => { if (s.video !== el || el.currentTime < .5 || s.silent !== undefined) return; s.silent = mute(el); hear(); });
     el.play().catch(x => { if (x.name !== 'NotAllowedError' || el.muted) return; sound = false; el.muted = true; el.play().catch(() => {}); hear(); }); hear(); // 브라우저가 소리를 막으면 소리 없이 튼다
   }
-  // 소리 단추를 맞추고, 작품에서 소리가 나는 동안에는 배경음악을 줄인다
+  // 소리 단추를 맞춘다
   function hear() {
     const s = focus, film = s?.w && filmSrc(s.w); card.sound(!film ? '' : still.matches && !s.video ? 'still' : s.silent ? 'silent' : sound ? 'on' : 'off');
-    music?.duck(!!s?.video && sound && !s.silent || card.noisy);
   }
   const card = createCard(box3, {
     fold() { settle(); hear(); wake(); }, shut() { turnAway(); canvas.focus({ preventScroll: true }); }, away() { freedAt = performance.now(); }, noise() { if (sound && focus?.video && card.noisy) { sound = false; focus.video.muted = true; } hear(); },
@@ -422,7 +419,6 @@ export async function createHall(root, works, { start, onLeave, onHost }) {
   const down = e => {
     if (e.isComposing) return; if (e.key === 'Escape') { e.preventDefault(); if (!freed()) onLeave(); return; }
     if (e.target.matches('input, textarea, iframe')) return; // 방명록을 쓰는 동안은 걷지 않는다
-    if (e.code === 'KeyM' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) return music?.toggle();
     if (e.key === 'Enter' && !e.target.matches('select, button, a')) {
       halt(); if (focus?.w) return card.fold(!card.open);
       const far = s => Math.hypot(s.x - pos.x, s.z - pos.z), s = [...ring].sort((a, b) => far(a) - far(b))[0]; if (s) visit(s); return;
@@ -437,7 +433,7 @@ export async function createHall(root, works, { start, onLeave, onHost }) {
   const upKey = e => { keys.delete(e.code); }, blur = () => keys.clear();
   addEventListener('keydown', down); addEventListener('keyup', upKey); addEventListener('blur', blur);
   const hop = n => { halt(); visit(ring.at((ring.indexOf(current) + n) % ring.length)); };
-  $('.next', root).onclick = () => hop(1); $('.prev', root).onclick = () => hop(-1); $('.leave', root).onclick = onLeave; tourKey.onclick = () => tour ? halt() : guide(); $('.music', root).onclick = () => music?.toggle();
+  $('.next', root).onclick = () => hop(1); $('.prev', root).onclick = () => hop(-1); $('.leave', root).onclick = onLeave; tourKey.onclick = () => tour ? halt() : guide();
   select.onchange = () => { halt(); enter(+select.value); };
   const setMode = m => { mode = m; build(); };
   // 개인전으로 바꾸거나(학생 번호) 전체 전시로 돌아온다(null). 소개 글을 못 받아도 이름과 학과로 연다.
@@ -455,6 +451,6 @@ export async function createHall(root, works, { start, onLeave, onHost }) {
   await renderer.compileAsync(scene, cam); resize(); // 재료를 미리 준비해 첫걸음이 끊기지 않게 한다
   const back = there(); if (back) visit(back, true); else enter(start?.area < map.zones.length + 4 ? start.area : 0, true);
   canvas.focus({ preventScroll: true });
-  const musicKey = $('.music', root), heard = on => { musicKey.classList.toggle('off', !on); $('span', musicKey).textContent = on ? '음악 끄기' : '음악 켜기'; }; heard(false); music = createMusic(heard); hear();
-  return { freed, get spot() { return { ...pos, lift, yaw, air }; }, get sound() { return { film: focus?.video ? !focus.video.muted : null, music: music.on, level: music.level }; }, get plan() { return { host: host?.id ?? null, ring: ring.map(s => s.w.id), tour: !!tour }; }, destroy() { dead = true; halt(); music.destroy(); ro.disconnect(); document.removeEventListener('pointerlockchange', onLock); root.classList.remove('locked', 'aim'); removeEventListener('keydown', down); removeEventListener('keyup', upKey); removeEventListener('blur', blur); for (const u of units) unload(u); drop(world); drop(dome); pm.dispose(); renderer.dispose(); renderer.forceContextLoss(); root.innerHTML = ''; } };
+  hear();
+  return { freed, get spot() { return { ...pos, lift, yaw, air }; }, get sound() { return focus?.video ? !focus.video.muted : null; }, get plan() { return { host: host?.id ?? null, ring: ring.map(s => s.w.id), tour: !!tour }; }, destroy() { dead = true; halt(); ro.disconnect(); document.removeEventListener('pointerlockchange', onLock); root.classList.remove('locked', 'aim'); removeEventListener('keydown', down); removeEventListener('keyup', upKey); removeEventListener('blur', blur); for (const u of units) unload(u); drop(world); drop(dome); pm.dispose(); renderer.dispose(); renderer.forceContextLoss(); root.innerHTML = ''; } };
 }
